@@ -1,14 +1,20 @@
 import torch
-def run_scheduled_step(runner, scheduler, eos_token_ids=(),trace=False):
+from time import perf_counter
+
+
+def run_scheduled_step(runner, scheduler, eos_token_ids=(),trace=False, *,on_event=None):
     plan = scheduler.schedule()
     if not plan:
         return []
-
+    if on_event is not None:
+        admitted_at = perf_counter()
     batches = []
     decode = {}
     for request_id,(start,token_ids) in plan.items():
         if start == 0:
-            batches.append({request_id:(start,token_ids)})
+            if on_event is not None:
+                on_event("admitted", request_id, admitted_at)
+            batches.append({request_id: (start, token_ids)})
         else:
             decode[request_id] = (start,token_ids)
 
@@ -25,6 +31,10 @@ def run_scheduled_step(runner, scheduler, eos_token_ids=(),trace=False):
 
         logits = runner.forward_batch(input_ids,rows)
         next_ids = logits[:,-1,:].argmax(dim=-1).tolist()
+        if on_event is not None:
+            request_id, start = rows[0]
+            if start == 0:
+                on_event("first_token", request_id, perf_counter())
         outputs.update(zip(batch, next_ids))
 
     return scheduler.apply_outputs(outputs, eos_token_ids)

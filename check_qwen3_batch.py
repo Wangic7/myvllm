@@ -7,13 +7,95 @@ from baseline import MODEL_ID, PROMPT, greedy_generate
 from continuous_batch import run_scheduled_step
 from qwen3_paged_runner import PagedQwen3Runner
 from scheduler import Scheduler
+from time import perf_counter
+from statistics import median
 
+def run_workload(runner, eos_ids, cases, prompts, policy, trace=False):
+    scheduler = Scheduler(runner.blocks, max_running=2, batch_policy=policy)
+    arrivals = {1:("A","B"),3:("C",)}
+    max_rounds = sum(limit for _, limit in cases.values())
+    times = {"submitted": {},"admitted": {},"first_token": {}}
+    actual = {}
+    def record(event, request_id,timestamp):
+        times[event][request_id] = timestamp
+
+    torch.cuda.synchronize(runner.model.device)
+    started_at = perf_counter()
+
+    for round_no in range(1,max_rounds + 1):
+        if trace:
+            print(f"Round {round_no}")
+
+        new_ids = arrivals.get(round_no,())
+        if new_ids:
+            submitted_at = started_at if round_no == 1 else perf_counter()
+            for request_id in new_ids:
+                record("submitted",request_id, submitted_at)
+                scheduler.add_request(request_id, prompts[request_id],cases[request_id][1])
+                if trace:
+                    print(f"Submitted {request_id}")
+        finished = run_scheduled_step(
+            runner, scheduler, eos_ids, trace=trace, on_event=record
+        )
+        for request in finished:
+            actual[request.request_id] = request.output_ids
+            if trace:
+                print(f"Finished {request.request_id}: {request.output_ids}")
+
+        if len(actual) == len(cases):
+            break
+    elapsed = perf_counter() - started_at
+    if len(actual) != len(cases):
+        raise RuntimeError("The workload did not finish all requests")
+    latencies = {}
+    for request_id in cases:
+        submitted = times["submitted"][request_id]
+        admitted = times["admitted"][request_id]
+        first_token = times["first_token"][request_id]
+        assert submitted <= admitted <= first_token, request_id
+        latencies[request_id] = (
+            (admitted - submitted) * 1000,
+            (first_token - submitted) * 1000,
+        )
+    return actual, latencies, elapsed
+
+def benchmark(runner, eos_ids, cases,prompts, expected, repeats=6):
+    results = {"fixed": [],"continuous": []}
+
+    for trial in range(repeats + 1):
+        order = ("fixed","continuous")
+        if trial % 2 == 1:
+            order = ("continuous", "fixed")
+
+        for policy in order:
+            actual, latencies, elapsed = run_workload(
+                runner, eos_ids, cases, prompts, policy
+            )
+            assert actual == expected, f"{policy}: output IDs differ:{actual}"
+
+            if trial > 0:
+                output_tokens = sum(len(ids) for ids in actual.values())
+                results[policy].append((latencies, output_tokens / elapsed))
+
+    for policy, runs in results.items():
+        print(f"\n{policy} (median of {repeats} runs)")
+        print("request    queue_ms    TTFT_ms")
+
+        for request_id in cases:
+            queue_ms = median(latencies[request_id][0] for latencies, _ in runs)
+            ttft_ms = median(latencies[request_id][1] for latencies, _ in runs)
+            print(f"{request_id:>7} {queue_ms:>11.3f} {ttft_ms:>10.3f}")
+
+        tokens_per_second = median(rate for _,rate in runs)
+        print(f"Output throughput: {tokens_per_second:.2f} token/s")
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--policy", choices=("continuous", "fixed"), default="continuous")
+    parser.add_argument("--benchmark", action="store_true")
     args = parser.parse_args()
-    print(f"Policy: {args.policy}")
+    if not args.benchmark:
+        print(f"Policy: {args.policy}")
     print(f"Loading {MODEL_ID}...")
     tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, local_files_only=True)
     model = AutoModelForCausalLM.from_pretrained(
@@ -39,24 +121,10 @@ def main():
         expected[request_id] = output[0, ids.shape[1]:].tolist()
 
     runner = PagedQwen3Runner(model, num_blocks=8, block_size=4)
-    scheduler = Scheduler(runner.blocks, max_running=2, batch_policy=args.policy)
-    for request_id in ("A", "B"):
-        scheduler.add_request(request_id, prompts[request_id], cases[request_id][1])
-
-    actual = {}
-    for step in range(sum(limit for _, limit in cases.values())):
-        print(f"Round {step + 1}")
-
-        if step == 2:
-            scheduler.add_request("C", prompts["C"], cases["C"][1])
-            print("Submitted C")
-
-        for request in run_scheduled_step(runner, scheduler, eos_ids, trace=True):
-            actual[request.request_id] = request.output_ids
-            print(f"Finished {request.request_id}: {request.output_ids}")
-
-        if len(actual) == len(cases):
-            break
+    if args.benchmark:
+        benchmark(runner, eos_ids, cases, prompts, expected)
+        return
+    actual, _, _ = run_workload(runner, eos_ids, cases, prompts, args.policy, trace=True)
 
     print("Reference IDs:", expected)
     assert actual == expected, f"Batched outputs differ: {actual}"
