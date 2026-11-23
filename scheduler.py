@@ -18,9 +18,13 @@ class Request:
         return 0, self.prompt_ids
 
 class Scheduler:
-    def __init__(self, blocks, max_running):
+    def __init__(self, blocks, max_running, batch_policy="continuous"):
         if max_running <= 0:
             raise ValueError("max_running must be positive")
+        if batch_policy not in ("continuous", "fixed"):
+            raise ValueError("batch_policy must be continuous or fixed")
+
+        self.batch_policy = batch_policy
         self.blocks = blocks
         self.max_running = max_running
         self._waiting = deque()
@@ -45,7 +49,8 @@ class Scheduler:
         if self._step_pending:
             raise RuntimeError("apply the previous step's outputs first")
 
-        while self._waiting and len(self._running) < self.max_running:
+        can_admit = self.batch_policy == "continuous" or not self._running
+        while can_admit and self._waiting and len(self._running) < self.max_running:
             request = self._waiting[0]
             if not self.blocks.ensure_capacity(request.request_id,request.max_cache_tokens()):
                 break

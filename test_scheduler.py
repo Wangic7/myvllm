@@ -51,3 +51,21 @@ class SchedulerTests(unittest.TestCase):
 
         scheduler.apply_outputs({"A": 101, "B": 201})
         self.assertEqual(scheduler.schedule(), {"A": (2, (101,))})
+
+    def test_fixed_batch_waits_until_running_batch_finishes(self):
+        blocks = BlockManager(num_blocks=3, block_size=2)
+        scheduler = Scheduler(blocks, max_running=2, batch_policy="fixed")
+
+        scheduler.add_request("A", [11, 12], max_new_tokens=3)
+        scheduler.add_request("B", [21, 22], max_new_tokens=1)
+        self.assertEqual(scheduler.schedule(), {"A": (0, (11, 12)), "B": (0, (21, 22))})
+        scheduler.apply_outputs({"A": 101, "B": 201})
+
+        scheduler.add_request("C", [31], max_new_tokens=1)
+        self.assertEqual(scheduler.schedule(), {"A": (2, (101,))})
+        scheduler.apply_outputs({"A": 102})
+        self.assertEqual(scheduler.schedule(), {"A": (3, (102,))})
+        scheduler.apply_outputs({"A": 103})
+
+        self.assertEqual(scheduler.schedule(), {"C": (0, (31,))})
+        self.assertEqual(blocks.block_table("C"), (2,))

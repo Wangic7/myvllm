@@ -1,4 +1,6 @@
 import torch
+import argparse
+
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from baseline import MODEL_ID, PROMPT, greedy_generate
@@ -8,6 +10,10 @@ from scheduler import Scheduler
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--policy", choices=("continuous", "fixed"), default="continuous")
+    args = parser.parse_args()
+    print(f"Policy: {args.policy}")
     print(f"Loading {MODEL_ID}...")
     tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, local_files_only=True)
     model = AutoModelForCausalLM.from_pretrained(
@@ -33,22 +39,21 @@ def main():
         expected[request_id] = output[0, ids.shape[1]:].tolist()
 
     runner = PagedQwen3Runner(model, num_blocks=8, block_size=4)
-    scheduler = Scheduler(runner.blocks, max_running=2)
+    scheduler = Scheduler(runner.blocks, max_running=2, batch_policy=args.policy)
     for request_id in ("A", "B"):
         scheduler.add_request(request_id, prompts[request_id], cases[request_id][1])
 
     actual = {}
-    c_submitted = False
     for step in range(sum(limit for _, limit in cases.values())):
         print(f"Round {step + 1}")
+
+        if step == 2:
+            scheduler.add_request("C", prompts["C"], cases["C"][1])
+            print("Submitted C")
+
         for request in run_scheduled_step(runner, scheduler, eos_ids, trace=True):
             actual[request.request_id] = request.output_ids
             print(f"Finished {request.request_id}: {request.output_ids}")
-
-        if "B" in actual and not c_submitted:
-            scheduler.add_request("C", prompts["C"], cases["C"][1])
-            c_submitted = True
-            print("Submitted C")
 
         if len(actual) == len(cases):
             break
