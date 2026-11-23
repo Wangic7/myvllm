@@ -1,6 +1,6 @@
 # myvllm
 
-一个用于理解 LLM 推理引擎的单卡 Python 项目。当前使用 Qwen3-0.6B，已完成 CUDA 验证、手写 greedy 生成循环，以及动态 KV Cache 对照。缓存张量目前由 Transformers 管理，生成循环负责在每一步传递缓存。
+一个用于理解 LLM 推理引擎的单卡 Python 项目。当前使用 Qwen3-0.6B，已完成 CUDA 验证、手写 greedy 生成循环，以及动态 KV Cache 对照。基线生成通过 Transformers 管理并传递动态缓存。分页 KV 的块分配和张量读写已通过 CPU 和 CUDA 小张量测试。
 
 ## 快速开始
 
@@ -36,9 +36,18 @@ GTX 1650 Ti 4 GB，FP16，单请求，输入 5 token，生成 16 token。预热�
 
 这次运行的生成耗时降低约 22.5%。两种路径的全部输出 token ID 都与 Transformers 一致。这是单次、小负载测量，后续扩展请求长度与并发后会补充可复现的统计。
 
+## 分页 KV 的单元测试
+
+```bash
+python -m unittest -v test_block_manager test_paged_kv_cache
+```
+
+测试覆盖跨块槽位映射、分配失败后保留空闲块、释放复用、CPU 和 CUDA 上的跨块读写，以及越界时保留原有数据。
+
 ## 项目路线
 
 - [x] FP16 CUDA 验证、greedy 基线和动态 KV Cache
-- [ ] 分页 KV Cache
+- [x] 分页 KV 块分配与张量读写
+- [ ] 将分页 KV 接入 attention 和 Qwen3
 - [ ] 连续批处理和压测
 - [ ] Chunked Prefill 与延迟对照
