@@ -1,6 +1,6 @@
 # myvllm
 
-一个用于理解 LLM 推理引擎的单卡 Python 项目。当前使用 Qwen3-0.6B，已完成 CUDA 验证、手写 greedy 生成循环，以及动态 KV Cache 对照。基线生成通过 Transformers 管理并传递动态缓存。分页 KV 的块分配和张量读写已通过 CPU 和 CUDA 小张量测试。
+一个用于理解 LLM 推理引擎的单卡 Python 项目。当前使用 Qwen3-0.6B，已完成 CUDA 验证、手写 greedy 生成循环，以及动态 KV Cache 对照。基线生成通过 Transformers 管理并传递动态缓存。自研分页 KV 已接入 Qwen3 attention，单请求生成和 Transformers 的动态缓存路径完成逐 token 对照。
 
 ## 快速开始
 
@@ -36,18 +36,21 @@ GTX 1650 Ti 4 GB，FP16，单请求，输入 5 token，生成 16 token。预热�
 
 这次运行的生成耗时降低约 22.5%。两种路径的全部输出 token ID 都与 Transformers 一致。这是单次、小负载测量，后续扩展请求长度与并发后会补充可复现的统计。
 
-## 分页 KV 的单元测试
+## 验证分页 KV
 
 ```bash
-python -m unittest -v test_block_manager test_paged_kv_cache
+python -m unittest -v test_block_manager test_paged_kv_cache test_paged_attention
+python -u check_qwen3_paged.py
 ```
 
-测试覆盖跨块槽位映射、分配失败后保留空闲块、释放复用、CPU 和 CUDA 上的跨块读写，以及越界时保留原有数据。
+八项单元测试覆盖块分配、回收、CPU 和 CUDA 跨块读写、越界写入，以及分页与连续存储的 attention 对照。attention 测试检查整段 prefill、分块输入和单 token decode 的因果 mask。
+
+真实模型验证使用同一份 Qwen3-0.6B 权重，对照 Transformers 动态 KV Cache 和本项目分页 KV。GTX 1650 Ti FP16 下，5 个输入 token 生成的 16 个 token ID 全部一致。当前 runner 处理一条无 padding 的请求，通过块表读取 K、V 后调用 PyTorch SDPA。
 
 ## 项目路线
 
 - [x] FP16 CUDA 验证、greedy 基线和动态 KV Cache
 - [x] 分页 KV 块分配与张量读写
-- [ ] 将分页 KV 接入 attention 和 Qwen3
+- [x] 将分页 KV 接入 attention 和 Qwen3
 - [ ] 连续批处理和压测
 - [ ] Chunked Prefill 与延迟对照
