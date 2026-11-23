@@ -47,10 +47,22 @@ python -u check_qwen3_paged.py
 
 真实模型验证使用同一份 Qwen3-0.6B 权重，对照 Transformers 动态 KV Cache 和本项目分页 KV。GTX 1650 Ti FP16 下，5 个输入 token 生成的 16 个 token ID 全部一致。当前 runner 处理一条无 padding 的请求，通过块表读取 K、V 后调用 PyTorch SDPA。
 
+## 验证连续批处理
+
+```bash
+python -m unittest -v
+python -u check_qwen3_batch.py
+```
+
+调度器按轮接纳请求、预留 KV 块，并在请求达到生成上限或遇到 EOS 后释放资源。执行器逐请求处理 prefill，将同轮的单 token decode 输入合并后调用一次 Qwen3 forward。每层 attention 仍按请求读取自己的分页 KV，再调用 PyTorch SDPA。
+
+在 GTX 1650 Ti FP16 上，A 和 B 以 `(2, 1)` 一起进入 decode forward。B 完成后，C 加入，随后与仍在运行的 A 共同 decode。三条请求都与各自的单请求参考结果逐 token 一致。
+
 ## 项目路线
 
 - [x] FP16 CUDA 验证、greedy 基线和动态 KV Cache
 - [x] 分页 KV 块分配与张量读写
 - [x] 将分页 KV 接入 attention 和 Qwen3
-- [ ] 连续批处理和压测
+- [x] 连续批处理（动态入批、KV 回收与批量 decode）
+- [ ] 固定批处理与连续批处理的压测对照
 - [ ] Chunked Prefill 与延迟对照
