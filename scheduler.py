@@ -7,30 +7,39 @@ class Request:
     prompt_ids: tuple[int,...]
     max_new_tokens: int
     output_ids: list[int] = field(default_factory=list)
+    prefill_done: int = 0
 
     def max_cache_tokens(self):
         return len(self.prompt_ids) + self.max_new_tokens - 1
 
-    def next_input(self):
+    def next_input(self,prefill_chunk_size=None):
         if self.output_ids:
             start = len(self.prompt_ids) + len(self.output_ids) - 1
             return start,(self.output_ids[-1],)
-        return 0, self.prompt_ids
+
+        start = self.prefill_done
+        end = len(self.prompt_ids)
+        if prefill_chunk_size is not None:
+            end = min(start + prefill_chunk_size,end)
+        return start,self.prompt_ids[start:end]
 
 class Scheduler:
-    def __init__(self, blocks, max_running, batch_policy="continuous"):
+    def __init__(self, blocks, max_running, batch_policy="continuous",*,prefill_chunk_size=None):
         if max_running <= 0:
             raise ValueError("max_running must be positive")
         if batch_policy not in ("continuous", "fixed"):
             raise ValueError("batch_policy must be continuous or fixed")
 
+        if prefill_chunk_size is not None and prefill_chunk_size <= 0:
+            raise ValueError("prefill_chunk_size must be positive")
+        self.prefill_chunk_size = prefill_chunk_size
         self.batch_policy = batch_policy
         self.blocks = blocks
         self.max_running = max_running
         self._waiting = deque()
         self._running = {}
         self._live_ids = set()
-        self._step_pending = False
+        self._step_plan = {}
 
     def add_request(self, request_id, prompt_ids, max_new_tokens):
         if request_id in self._live_ids:
@@ -46,7 +55,7 @@ class Scheduler:
         self._live_ids.add(request_id)
 
     def schedule(self):
-        if self._step_pending:
+        if self._step_plan:
             raise RuntimeError("apply the previous step's outputs first")
 
         can_admit = self.batch_policy == "continuous" or not self._running
@@ -58,16 +67,31 @@ class Scheduler:
             self._waiting.popleft()
             self._running[request.request_id] = request
 
-        self._step_pending = bool(self._running)
-        return {
-            request_id: request.next_input()
-            for request_id, request in self._running.items()
+        self._step_plan = {
+            request_id:request.next_input(self.prefill_chunk_size)
+            for request_id,request in self._running.items()
         }
+        return self._step_plan.copy()
 
+    def is_prefill(self,request_id):
+        return not self._running[request_id].output_ids
+
+    def expects_token(self, request_id):
+        start,token_ids = self._step_plan[request_id]
+        prompt_length = len(self._running[request_id].prompt_ids)
+        return start + len(token_ids) >= prompt_length
     def apply_outputs(self, outputs, eos_token_ids=()):
-        if not self._step_pending or outputs.keys() != self._running.keys():
-            raise ValueError("expected one output per rqeuest in the scheduled step")
+        expected = {
+            request_id
+            for request_id in self._step_plan
+            if self.expects_token(request_id)
+        }
+        if not self._step_plan or outputs.keys() != expected:
+            raise ValueError("expected outputs from token-producing requests")
 
+        for request_id,(start,token_ids) in self._step_plan.items():
+            if self.is_prefill(request_id):
+                self._running[request_id].prefill_done = start + len(token_ids)
         finished = []
         for request_id, token_id in outputs.items():
             request = self._running[request_id]
@@ -77,5 +101,5 @@ class Scheduler:
                 self._live_ids.remove(request_id)
                 finished.append(self._running.pop(request_id))
 
-        self._step_pending = False
+        self._step_plan = {}
         return finished

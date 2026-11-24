@@ -11,10 +11,10 @@ def run_scheduled_step(runner, scheduler, eos_token_ids=(),trace=False, *,on_eve
     batches = []
     decode = {}
     for request_id,(start,token_ids) in plan.items():
-        if start == 0:
-            if on_event is not None:
-                on_event("admitted", request_id, admitted_at)
-            batches.append({request_id: (start, token_ids)})
+        if scheduler.is_prefill(request_id):
+            if start == 0 and on_event is not None:
+                on_event("admitted",request_id, admitted_at)
+            batches.append({request_id:(start, token_ids)})
         else:
             decode[request_id] = (start,token_ids)
 
@@ -29,12 +29,13 @@ def run_scheduled_step(runner, scheduler, eos_token_ids=(),trace=False, *,on_eve
         if trace:
             print(f"forward: shape={tuple(input_ids.shape)},rows={rows}")
 
-        logits = runner.forward_batch(input_ids,rows)
+        logits = runner.forward_batch(input_ids, rows)
+        request_id, _ = rows[0]
+        if not scheduler.expects_token(request_id):
+            continue
         next_ids = logits[:,-1,:].argmax(dim=-1).tolist()
-        if on_event is not None:
-            request_id, start = rows[0]
-            if start == 0:
-                on_event("first_token", request_id, perf_counter())
-        outputs.update(zip(batch, next_ids))
+        if on_event is not None and scheduler.is_prefill(request_id):
+            on_event("first_token",request_id,perf_counter())
+        outputs.update(zip(batch,next_ids))
 
     return scheduler.apply_outputs(outputs, eos_token_ids)

@@ -10,10 +10,13 @@ from scheduler import Scheduler
 from time import perf_counter
 from statistics import median
 
-def run_workload(runner, eos_ids, cases, prompts, policy, trace=False):
-    scheduler = Scheduler(runner.blocks, max_running=2, batch_policy=policy)
+def run_workload(runner, eos_ids, cases, prompts, policy, trace=False, *,prefill_chunk_size=None):
+    scheduler = Scheduler(runner.blocks, max_running=2, batch_policy=policy,prefill_chunk_size=prefill_chunk_size)
     arrivals = {1:("A","B"),3:("C",)}
-    max_rounds = sum(limit for _, limit in cases.values())
+    max_rounds = sum(
+        len(prompts[request_id]) + limit - 1
+        for request_id,(_,limit) in cases.items()
+    )
     times = {"submitted": {},"admitted": {},"first_token": {}}
     actual = {}
     def record(event, request_id,timestamp):
@@ -59,7 +62,7 @@ def run_workload(runner, eos_ids, cases, prompts, policy, trace=False):
         )
     return actual, latencies, elapsed
 
-def benchmark(runner, eos_ids, cases,prompts, expected, repeats=6):
+def benchmark(runner, eos_ids, cases,prompts, expected, repeats=6, *,prefill_chunk_size=None):
     results = {"fixed": [],"continuous": []}
 
     for trial in range(repeats + 1):
@@ -69,7 +72,8 @@ def benchmark(runner, eos_ids, cases,prompts, expected, repeats=6):
 
         for policy in order:
             actual, latencies, elapsed = run_workload(
-                runner, eos_ids, cases, prompts, policy
+                runner, eos_ids, cases, prompts, policy,
+                prefill_chunk_size=prefill_chunk_size,
             )
             assert actual == expected, f"{policy}: output IDs differ:{actual}"
 
@@ -93,7 +97,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--policy", choices=("continuous", "fixed"), default="continuous")
     parser.add_argument("--benchmark", action="store_true")
+    parser.add_argument("--chunk-size",type=int)
     args = parser.parse_args()
+    if args.chunk_size is not None and args.chunk_size <= 0:
+        parser.error("--chunk-size must be positive")
     if not args.benchmark:
         print(f"Policy: {args.policy}")
     print(f"Loading {MODEL_ID}...")
@@ -122,9 +129,11 @@ def main():
 
     runner = PagedQwen3Runner(model, num_blocks=8, block_size=4)
     if args.benchmark:
-        benchmark(runner, eos_ids, cases, prompts, expected)
+        benchmark(runner, eos_ids, cases, prompts, expected,
+                  prefill_chunk_size=args.chunk_size,)
         return
-    actual, _, _ = run_workload(runner, eos_ids, cases, prompts, args.policy, trace=True)
+    actual, _, _ = run_workload(runner, eos_ids, cases, prompts, args.policy, trace=True,
+                                prefill_chunk_size=args.chunk_size)
 
     print("Reference IDs:", expected)
     assert actual == expected, f"Batched outputs differ: {actual}"
