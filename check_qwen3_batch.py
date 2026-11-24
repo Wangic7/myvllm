@@ -10,12 +10,13 @@ from scheduler import Scheduler
 from time import perf_counter
 from statistics import median
 
-def run_workload(runner, eos_ids, cases, prompts, policy, trace=False, *,prefill_chunk_size=None):
+def run_workload(runner, eos_ids, cases, prompts, policy, trace=False, *,prefill_chunk_size=None,arrivals=None,on_token=None,):
     scheduler = Scheduler(runner.blocks, max_running=2, batch_policy=policy,prefill_chunk_size=prefill_chunk_size)
-    arrivals = {1:("A","B"),3:("C",)}
-    max_rounds = sum(
+    if arrivals is None:
+        arrivals = {1:("A","B"),3:("C",)}
+    max_rounds = max(arrivals) - 1 + sum(
         len(prompts[request_id]) + limit - 1
-        for request_id,(_,limit) in cases.items()
+        for request_id, (_,limit) in cases.items()
     )
     times = {"submitted": {},"admitted": {},"first_token": {}}
     actual = {}
@@ -38,7 +39,7 @@ def run_workload(runner, eos_ids, cases, prompts, policy, trace=False, *,prefill
                 if trace:
                     print(f"Submitted {request_id}")
         finished = run_scheduled_step(
-            runner, scheduler, eos_ids, trace=trace, on_event=record
+            runner, scheduler, eos_ids, trace=trace, on_event=record,on_token=on_token
         )
         for request in finished:
             actual[request.request_id] = request.output_ids
@@ -93,15 +94,53 @@ def benchmark(runner, eos_ids, cases,prompts, expected, repeats=6, *,prefill_chu
         tokens_per_second = median(rate for _,rate in runs)
         print(f"Output throughput: {tokens_per_second:.2f} token/s")
 
+def benchmark_prefill(runner, eos_ids, cases, prompts, expected, chunk_size, repeats=4):
+    if not len(prompts["A"]) <= chunk_size < len(prompts["B"]):
+        raise ValueError("chunk size must cover A but split B")
+    arrivals = {1: ("A",),3: ("B",)}
+    results = {None: [],chunk_size: []}
+
+    for trial in range(repeats + 1):
+        order = (None, chunk_size)
+        if trial % 2 == 1:
+            order = (chunk_size,None)
+        for size in order:
+            a_times = []
+            def record_token(request_id, timestamp):
+                if request_id == "A":
+                    a_times.append(timestamp)
+            actual, latencies, _ = run_workload(
+                runner, eos_ids,cases,prompts,"continuous",prefill_chunk_size=size,arrivals=arrivals,on_token=record_token,
+            )
+            assert actual == expected,f"chunk sizr {size}: output IDs differ:{actual}"
+            if len(a_times) < 3:
+                raise RuntimeError("A must produce at least three tokens")
+            gaps = [
+                (later - earlier) * 1000
+                for earlier, later in zip(a_times,a_times[1:])
+            ]
+            if trial > 0:
+                results[size].append((gaps[1],max(gaps),latencies["B"][1]))
+    print(f"Prompt tokens: A={len(prompts['A'])},B={len(prompts['B'])}")
+    labels = ("A gap at B arrival","A max ITL","B TTFT")
+    for size, samples in results.items():
+        label = "full prefill" if size is None else f"chunk size {size}"
+        print(f"\n{label} (median of {repeats} runs)")
+        for index, name in enumerate(labels):
+            value = median(sample[index] for sample in samples)
+            print(f"{name}: {value:.2f} ms")
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--policy", choices=("continuous", "fixed"), default="continuous")
-    parser.add_argument("--benchmark", action="store_true")
+    benchmarks = parser.add_mutually_exclusive_group()
+    benchmarks.add_argument("--benchmark",action="store_true")
+    benchmarks.add_argument("--prefill-benchmark",action="store_true")
     parser.add_argument("--chunk-size",type=int)
     args = parser.parse_args()
     if args.chunk_size is not None and args.chunk_size <= 0:
         parser.error("--chunk-size must be positive")
-    if not args.benchmark:
+    if not (args.benchmark or args.prefill_benchmark):
         print(f"Policy: {args.policy}")
     print(f"Loading {MODEL_ID}...")
     tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, local_files_only=True)
@@ -119,6 +158,12 @@ def main():
         "B": ("The largest planet in the solar system is", 2),
         "C": ("The opposite of hot is", 3),
     }
+    if args.prefill_benchmark:
+        long_prompt = (
+            "Earth orbits the Sun. The Moon orbits Earth. " * 80
+            + "The largest planet in the solar system is"
+        )
+        cases = {"A":(PROMPT,16),"B":(long_prompt,4)}
     prompts = {}
     expected = {}
     for request_id, (text, limit) in cases.items():
@@ -126,6 +171,19 @@ def main():
         prompts[request_id] = ids[0].tolist()
         output = greedy_generate(model, ids, limit, eos_ids, use_cache=True)
         expected[request_id] = output[0, ids.shape[1]:].tolist()
+
+    if args.prefill_benchmark:
+        block_size = 16
+        num_blocks = 0
+        for request_id,(_,limit) in cases.items():
+            required = len(prompts[request_id]) + limit -1
+            num_blocks += (required + block_size - 1) // block_size
+        runner = PagedQwen3Runner(model,num_blocks=num_blocks,block_size=block_size)
+        benchmark_prefill(
+            runner,eos_ids,cases,prompts,expected,
+            chunk_size=args.chunk_size or 128,
+        )
+        return
 
     runner = PagedQwen3Runner(model, num_blocks=8, block_size=4)
     if args.benchmark:
