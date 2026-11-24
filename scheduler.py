@@ -24,7 +24,7 @@ class Request:
         return start,self.prompt_ids[start:end]
 
 class Scheduler:
-    def __init__(self, blocks, max_running, batch_policy="continuous",*,prefill_chunk_size=None):
+    def __init__(self, blocks, max_running, batch_policy="continuous",*,prefill_chunk_size=None,max_batch_tokens=None,):
         if max_running <= 0:
             raise ValueError("max_running must be positive")
         if batch_policy not in ("continuous", "fixed"):
@@ -32,6 +32,11 @@ class Scheduler:
 
         if prefill_chunk_size is not None and prefill_chunk_size <= 0:
             raise ValueError("prefill_chunk_size must be positive")
+        if max_batch_tokens is not None and (
+            not isinstance(max_batch_tokens,int) or max_batch_tokens <= 0
+        ):
+            raise ValueError("max_batch_tokens must be a positive integer")
+        self.max_batch_tokens = max_batch_tokens
         self.prefill_chunk_size = prefill_chunk_size
         self.batch_policy = batch_policy
         self.blocks = blocks
@@ -66,13 +71,37 @@ class Scheduler:
 
             self._waiting.popleft()
             self._running[request.request_id] = request
-
+        if self.max_batch_tokens is not None:
+            self._step_plan = self._plan_with_token_budget()
+            return self._step_plan.copy()
         self._step_plan = {
             request_id:request.next_input(self.prefill_chunk_size)
             for request_id,request in self._running.items()
         }
         return self._step_plan.copy()
 
+
+    def _plan_with_token_budget(self):
+        plan = {}
+        remaining = self.max_batch_tokens
+        for request_id,request in self._running.items():
+            if request.output_ids:
+                plan[request_id] = request.next_input()
+                remaining -= 1
+                if remaining == 0:
+                    return plan
+        for request_id,request in self._running.items():
+            if request.output_ids:
+                continue
+            chunk_size = remaining
+            if self.prefill_chunk_size is not None:
+                chunk_size = min(chunk_size, self.prefill_chunk_size)
+            start, token_ids = request.next_input(chunk_size)
+            plan[request_id] = (start,token_ids)
+            remaining -= len(token_ids)
+            if remaining == 0:
+                break
+        return plan
     def is_prefill(self,request_id):
         return not self._running[request_id].output_ids
 

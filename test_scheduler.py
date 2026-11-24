@@ -94,3 +94,31 @@ class SchedulerTests(unittest.TestCase):
         finished = scheduler.apply_outputs({"A": 102})
         self.assertEqual(finished[0].output_ids, [101, 102])
         self.assertEqual(scheduler.schedule(), {})
+
+    def test_decode_and_prefill_share_the_round_budget(self):
+        blocks = BlockManager(num_blocks=5, block_size=2)
+        scheduler = Scheduler(
+            blocks, max_running=3, prefill_chunk_size=2, max_batch_tokens=4
+        )
+        scheduler.add_request("B", [21, 22, 23, 24], max_new_tokens=1)
+        scheduler.add_request("A", [11, 12], max_new_tokens=2)
+
+        self.assertEqual(
+            scheduler.schedule(), {"B": (0, (21, 22)), "A": (0, (11, 12))}
+        )
+        self.assertEqual(scheduler.apply_outputs({"A": 101}), [])
+
+        scheduler.add_request("C", [31, 32], max_new_tokens=1)
+        plan = scheduler.schedule()
+        self.assertEqual(list(plan), ["A", "B", "C"])
+        self.assertEqual(
+            plan, {"A": (2, (101,)), "B": (2, (23, 24)), "C": (0, (31,))}
+        )
+        self.assertFalse(scheduler.expects_token("C"))
+        finished = scheduler.apply_outputs({"A": 102, "B": 201})
+        self.assertEqual([request.request_id for request in finished], ["A", "B"])
+
+        self.assertEqual(scheduler.schedule(), {"C": (1, (32,))})
+        finished = scheduler.apply_outputs({"C": 301})
+        self.assertEqual(finished[0].output_ids, [301])
+        self.assertEqual(scheduler.schedule(), {})
