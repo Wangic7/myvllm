@@ -58,6 +58,14 @@ python -u check_qwen3_batch.py
 
 在 GTX 1650 Ti FP16 上，A 和 B 以 `(2, 1)` 一起进入 decode forward。B 完成后，C 加入，随后与仍在运行的 A 共同 decode。三条请求都与各自的单请求参考结果逐 token 一致。
 
+## 运行 Engine 示例
+
+```bash
+python -u demo_engine.py
+```
+
+示例加载一次 Qwen3-0.6B。通过 `Engine.submit()` 提交 A，调用 `Engine.step()` 生成首 token 后再提交 B。日志中 `shape=(2, 1)` 表示两条请求各输入一个 token，一起执行一次 decode。脚本最后逐 token 检查两条输出与各自的单请求参考一致。
+
 ## 验证每轮 token 预算和按需 KV 分配
 
 ```bash
