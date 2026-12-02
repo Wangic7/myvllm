@@ -104,41 +104,57 @@ def benchmark(runner, eos_ids, cases,prompts, expected, repeats=6, *,prefill_chu
         tokens_per_second = median(rate for _,rate in runs)
         print(f"Output throughput: {tokens_per_second:.2f} token/s")
 
-def benchmark_prefill(runner, eos_ids, cases, prompts, expected, chunk_size, repeats=4):
+def benchmark_prefill(runner, eos_ids, cases, prompts, expected, chunk_size, repeats=4, *, token_budgets=None,):
     if not len(prompts["A"]) <= chunk_size < len(prompts["B"]):
         raise ValueError("chunk size must cover A but split B")
+    configurations = ((None, None),( chunk_size,None))
+    if token_budgets is not None:
+        low, high = token_budgets
+        if not len(prompts["A"]) <= low < high:
+            raise ValueError("budgets must be increasing and cover A's prompts")
+        configurations = ((chunk_size,low),(chunk_size, high))
     arrivals = {1: ("A",),3: ("B",)}
-    results = {None: [],chunk_size: []}
+    results = {config: [] for config in configurations}
+    output_tokens = sum(len(ids) for ids in expected.values())
 
     for trial in range(repeats + 1):
-        order = (None, chunk_size)
-        if trial % 2 == 1:
-            order = (chunk_size,None)
-        for size in order:
+        order = configurations if trial % 2 == 0 else configurations[::-1]
+        for size, budget in order:
             a_times = []
+
             def record_token(request_id, timestamp):
                 if request_id == "A":
                     a_times.append(timestamp)
-            actual, latencies, _ = run_workload(
-                runner, eos_ids,cases,prompts,"continuous",prefill_chunk_size=size,arrivals=arrivals,on_token=record_token,
+            actual, latencies, elapsed = run_workload(
+                runner, eos_ids, cases, prompts, "continuous",
+                prefill_chunk_size=size, max_batch_tokens=budget,
+                arrivals=arrivals, on_token=record_token,
             )
-            assert actual == expected,f"chunk sizr {size}: output IDs differ:{actual}"
+            assert actual == expected,f"chunk {size}, budget {budget}:{actual}"
             if len(a_times) < 3:
                 raise RuntimeError("A must produce at least three tokens")
             gaps = [
                 (later - earlier) * 1000
-                for earlier, later in zip(a_times,a_times[1:])
+                for earlier, later in zip(a_times, a_times[1:])
             ]
             if trial > 0:
-                results[size].append((gaps[1],max(gaps),latencies["B"][1]))
-    print(f"Prompt tokens: A={len(prompts['A'])},B={len(prompts['B'])}")
+                results[(size, budget)].append(
+                    (gaps[1], max(gaps), latencies["B"][1],output_tokens / elapsed)
+                )
+    print(f"Prompts tokens: A={len(prompts['A'])},B={len(prompts['B'])}")
     labels = ("A gap at B arrival","A max ITL","B TTFT")
-    for size, samples in results.items():
-        label = "full prefill" if size is None else f"chunk size {size}"
-        print(f"\n{label} (median of {repeats} runs)")
+    for (size,budget),samples in results.items():
+        if budget is not None:
+            label = f"token budget {budget},chunk size {size}"
+        else:
+            label = "full prefill" if size is None else f"chunk size {size}"
+        print(f"\n{label}(median of {repeats} runs)")
         for index, name in enumerate(labels):
             value = median(sample[index] for sample in samples)
-            print(f"{name}: {value:.2f} ms")
+            print(f"{name}:{value:.2f} ms")
+        if budget is not None:
+            rate = median(sample[3] for sample in samples)
+            print(f"Output throughput: {rate:.2f} token/s")
 
 def main():
     parser = argparse.ArgumentParser()
@@ -148,8 +164,11 @@ def main():
     mode.add_argument("--prefill-benchmark",action="store_true")
     mode.add_argument("--max-batch-tokens",type=int)
     parser.add_argument("--chunk-size",type=int)
+    parser.add_argument("--token-budgets",type=int,nargs=2)
     parser.add_argument("--kv-on-demand", action="store_true")
     args = parser.parse_args()
+    if args.token_budgets is not None and not args.prefill_benchmark:
+        parser.error("--token-budgets requires --prefill-benchmark")
     if args.chunk_size is not None and args.chunk_size <= 0:
         parser.error("--chunk-size must be positive")
     if args.max_batch_tokens is not None and args.max_batch_tokens <= 0:
@@ -198,6 +217,7 @@ def main():
         benchmark_prefill(
             runner,eos_ids,cases,prompts,expected,
             chunk_size=args.chunk_size or 128,
+            token_budgets=args.token_budgets,
         )
         return
 
