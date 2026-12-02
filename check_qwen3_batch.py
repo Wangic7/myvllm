@@ -16,7 +16,7 @@ def run_workload(
 ):
     scheduler = Scheduler(
         runner.blocks,
-        max_running=2 if reserve_full_kv else 1,
+        max_running=2,
         batch_policy=policy,
         prefill_chunk_size=prefill_chunk_size,
         max_batch_tokens=max_batch_tokens,
