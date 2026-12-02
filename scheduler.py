@@ -24,7 +24,7 @@ class Request:
         return start,self.prompt_ids[start:end]
 
 class Scheduler:
-    def __init__(self, blocks, max_running, batch_policy="continuous",*,prefill_chunk_size=None,max_batch_tokens=None,):
+    def __init__(self, blocks, max_running, batch_policy="continuous",*,prefill_chunk_size=None,max_batch_tokens=None, reserve_full_kv=True,):
         if max_running <= 0:
             raise ValueError("max_running must be positive")
         if batch_policy not in ("continuous", "fixed"):
@@ -36,6 +36,9 @@ class Scheduler:
             not isinstance(max_batch_tokens,int) or max_batch_tokens <= 0
         ):
             raise ValueError("max_batch_tokens must be a positive integer")
+        if not reserve_full_kv and max_running != 1:
+            raise ValueError("on-demand KV allocation requires max_running=1")
+        self.reserve_full_kv = reserve_full_kv
         self.max_batch_tokens = max_batch_tokens
         self.prefill_chunk_size = prefill_chunk_size
         self.batch_policy = batch_policy
@@ -66,20 +69,28 @@ class Scheduler:
         can_admit = self.batch_policy == "continuous" or not self._running
         while can_admit and self._waiting and len(self._running) < self.max_running:
             request = self._waiting[0]
-            if not self.blocks.ensure_capacity(request.request_id,request.max_cache_tokens()):
+            if self.reserve_full_kv and not self.blocks.ensure_capacity(
+                request.request_id, request.max_cache_tokens()
+            ):
                 break
 
             self._waiting.popleft()
             self._running[request.request_id] = request
         if self.max_batch_tokens is not None:
-            self._step_plan = self._plan_with_token_budget()
-            return self._step_plan.copy()
-        self._step_plan = {
-            request_id:request.next_input(self.prefill_chunk_size)
-            for request_id,request in self._running.items()
-        }
-        return self._step_plan.copy()
+            plan = self._plan_with_token_budget()
+        else:
+            plan = {
+                request_id: request.next_input(self.prefill_chunk_size)
+                for request_id, request in self._running.items()
+            }
 
+        if not self.reserve_full_kv:
+            for request_id, (start, token_ids) in plan.items():
+                required = start + len(token_ids)
+                if not self.blocks.ensure_capacity(request_id, required):
+                    raise RuntimeError("KV block pool cannot fit the scheduled step")
+        self._step_plan = plan
+        return self._step_plan.copy()
 
     def _plan_with_token_budget(self):
         plan = {}

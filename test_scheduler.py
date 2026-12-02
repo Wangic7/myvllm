@@ -141,3 +141,25 @@ class SchedulerTests(unittest.TestCase):
         )
         scheduler.apply_outputs({"B": 201, "C": 301})
         self.assertEqual(scheduler.schedule(), {})
+
+    def test_on_demand_kv_grows_at_block_boundary(self):
+        blocks = BlockManager(num_blocks=2, block_size=2)
+        scheduler = Scheduler(
+            blocks, max_running=1, max_batch_tokens=2, reserve_full_kv=False
+        )
+        scheduler.add_request("A", [11, 12], max_new_tokens=3)
+
+        self.assertEqual(scheduler.schedule(), {"A": (0, (11, 12))})
+        self.assertEqual(blocks.block_table("A"), (0,))
+        scheduler.apply_outputs({"A": 101})
+
+        self.assertEqual(scheduler.schedule(), {"A": (2, (101,))})
+        self.assertEqual(blocks.block_table("A"), (0, 1))
+        scheduler.apply_outputs({"A": 102})
+
+        self.assertEqual(scheduler.schedule(), {"A": (3, (102,))})
+        self.assertEqual(blocks.block_table("A"), (0, 1))
+        finished = scheduler.apply_outputs({"A": 103})
+        self.assertEqual(finished[0].output_ids, [101, 102, 103])
+        with self.assertRaises(KeyError):
+            blocks.block_table("A")
