@@ -122,3 +122,22 @@ class SchedulerTests(unittest.TestCase):
         finished = scheduler.apply_outputs({"C": 301})
         self.assertEqual(finished[0].output_ids, [301])
         self.assertEqual(scheduler.schedule(), {})
+
+    def test_early_eos_releases_reserved_blocks(self):
+        blocks = BlockManager(num_blocks=2, block_size=2)
+        scheduler = Scheduler(blocks, max_running=2)
+        scheduler.add_request("A", [11, 12], max_new_tokens=3)
+        scheduler.add_request("B", [21], max_new_tokens=1)
+        scheduler.add_request("C", [31], max_new_tokens=1)
+
+        self.assertEqual(scheduler.schedule(), {"A": (0, (11, 12))})
+        self.assertEqual(len(blocks.block_table("A")), 2)
+
+        finished = scheduler.apply_outputs({"A": 99}, eos_token_ids={99})
+        self.assertEqual(finished[0].request_id, "A")
+
+        self.assertEqual(
+            scheduler.schedule(), {"B": (0, (21,)), "C": (0, (31,))}
+        )
+        scheduler.apply_outputs({"B": 201, "C": 301})
+        self.assertEqual(scheduler.schedule(), {})
