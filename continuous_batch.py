@@ -4,6 +4,9 @@ from time import perf_counter
 
 def run_scheduled_step(runner, scheduler, eos_token_ids=(),trace=False, *,on_event=None,on_token=None):
     plan = scheduler.schedule()
+    if trace:
+        scheduled_tokens = sum(len(token_ids) for _, token_ids in plan.values())
+        print(f"Scheduled input tokens: {scheduled_tokens}")
     if not plan:
         return []
     if on_event is not None:

@@ -10,8 +10,16 @@ from scheduler import Scheduler
 from time import perf_counter
 from statistics import median
 
-def run_workload(runner, eos_ids, cases, prompts, policy, trace=False, *,prefill_chunk_size=None,arrivals=None,on_token=None,):
-    scheduler = Scheduler(runner.blocks, max_running=2, batch_policy=policy,prefill_chunk_size=prefill_chunk_size)
+def run_workload(
+        runner, eos_ids, cases, prompts, policy, trace=False, *,prefill_chunk_size=None, arrivals=None, on_token=None,max_batch_tokens=None,
+):
+    scheduler = Scheduler(
+        runner.blocks,
+        max_running=2,
+        batch_policy=policy,
+        prefill_chunk_size=prefill_chunk_size,
+        max_batch_tokens=max_batch_tokens,
+    )
     if arrivals is None:
         arrivals = {1:("A","B"),3:("C",)}
     max_rounds = max(arrivals) - 1 + sum(
@@ -133,13 +141,16 @@ def benchmark_prefill(runner, eos_ids, cases, prompts, expected, chunk_size, rep
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--policy", choices=("continuous", "fixed"), default="continuous")
-    benchmarks = parser.add_mutually_exclusive_group()
-    benchmarks.add_argument("--benchmark",action="store_true")
-    benchmarks.add_argument("--prefill-benchmark",action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--benchmark",action="store_true")
+    mode.add_argument("--prefill-benchmark",action="store_true")
+    mode.add_argument("--max-batch-tokens",type=int)
     parser.add_argument("--chunk-size",type=int)
     args = parser.parse_args()
     if args.chunk_size is not None and args.chunk_size <= 0:
         parser.error("--chunk-size must be positive")
+    if args.max_batch_tokens is not None and args.max_batch_tokens <= 0:
+        parser.error("--max-batch-tokens must be positive")
     if not (args.benchmark or args.prefill_benchmark):
         print(f"Policy: {args.policy}")
     print(f"Loading {MODEL_ID}...")
@@ -190,8 +201,11 @@ def main():
         benchmark(runner, eos_ids, cases, prompts, expected,
                   prefill_chunk_size=args.chunk_size,)
         return
-    actual, _, _ = run_workload(runner, eos_ids, cases, prompts, args.policy, trace=True,
-                                prefill_chunk_size=args.chunk_size)
+    actual, _, _ = run_workload(
+        runner, eos_ids, cases, prompts, args.policy, trace=True,
+        prefill_chunk_size=args.chunk_size,
+        max_batch_tokens=args.max_batch_tokens,
+    )
 
     print("Reference IDs:", expected)
     assert actual == expected, f"Batched outputs differ: {actual}"
