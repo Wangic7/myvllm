@@ -10,12 +10,13 @@ class BlockManager:
         self._free_blocks = deque(range(num_blocks))
         self._block_tables = {}
 
-    def ensure_capacity(self, request_id,num_tokens):
+    def required_blocks(self, num_tokens):
         if num_tokens < 0:
             raise ValueError("num_tokens must be non-negative")
-
+        return (num_tokens + self.block_size - 1) // self.block_size
+    def ensure_capacity(self, request_id, num_tokens):
+        required_blocks = self.required_blocks(num_tokens)
         table = self._block_tables.get(request_id,[])
-        required_blocks = (num_tokens + self.block_size - 1) // self.block_size
         additional_blocks = max(0, required_blocks - len(table))
 
         if additional_blocks > len(self._free_blocks):

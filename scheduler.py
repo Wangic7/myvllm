@@ -36,8 +36,6 @@ class Scheduler:
             not isinstance(max_batch_tokens,int) or max_batch_tokens <= 0
         ):
             raise ValueError("max_batch_tokens must be a positive integer")
-        if not reserve_full_kv and max_running != 1:
-            raise ValueError("on-demand KV allocation requires max_running=1")
         self.reserve_full_kv = reserve_full_kv
         self.max_batch_tokens = max_batch_tokens
         self.prefill_chunk_size = prefill_chunk_size
@@ -66,13 +64,25 @@ class Scheduler:
         if self._step_plan:
             raise RuntimeError("apply the previous step's outputs first")
 
+        committed_blocks = 0
+        if not self.reserve_full_kv:
+            committed_blocks = sum(
+                self.blocks.required_blocks(request.max_cache_tokens())
+                for request in self._running.values()
+            )
+
         can_admit = self.batch_policy == "continuous" or not self._running
         while can_admit and self._waiting and len(self._running) < self.max_running:
             request = self._waiting[0]
-            if self.reserve_full_kv and not self.blocks.ensure_capacity(
-                request.request_id, request.max_cache_tokens()
-            ):
-                break
+            max_tokens = request.max_cache_tokens()
+            if self.reserve_full_kv:
+                if not self.blocks.ensure_capacity(request.request_id, max_tokens):
+                    break
+            else:
+                needed = self.blocks.required_blocks(max_tokens)
+                if committed_blocks + needed > self.blocks.num_blocks:
+                    break
+                committed_blocks += needed
 
             self._waiting.popleft()
             self._running[request.request_id] = request

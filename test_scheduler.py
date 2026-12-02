@@ -163,3 +163,26 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(finished[0].output_ids, [101, 102, 103])
         with self.assertRaises(KeyError):
             blocks.block_table("A")
+    def test_on_demand_admission_keeps_room_for_max_kv(self):
+        blocks = BlockManager(num_blocks=4, block_size=2)
+        scheduler = Scheduler(blocks, max_running=3, reserve_full_kv=False)
+        scheduler.add_request("A", [11, 12], max_new_tokens=2)
+        scheduler.add_request("B", [21, 22], max_new_tokens=2)
+        scheduler.add_request("C", [31], max_new_tokens=1)
+
+        self.assertEqual(
+            scheduler.schedule(), {"A": (0, (11, 12)), "B": (0, (21, 22))}
+        )
+        self.assertEqual(len(blocks.block_table("A")), 1)
+        self.assertEqual(len(blocks.block_table("B")), 1)
+
+        finished = scheduler.apply_outputs({"A": 99, "B": 201}, eos_token_ids={99})
+        self.assertEqual([request.request_id for request in finished], ["A"])
+
+        self.assertEqual(
+            scheduler.schedule(), {"B": (2, (201,)), "C": (0, (31,))}
+        )
+        self.assertEqual(len(blocks.block_table("B")), 2)
+        self.assertEqual(len(blocks.block_table("C")), 1)
+        scheduler.apply_outputs({"B": 202, "C": 301})
+        self.assertEqual(scheduler.schedule(), {})
