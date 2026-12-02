@@ -12,13 +12,15 @@ from statistics import median
 
 def run_workload(
         runner, eos_ids, cases, prompts, policy, trace=False, *,prefill_chunk_size=None, arrivals=None, on_token=None,max_batch_tokens=None,
+        reserve_full_kv=True,
 ):
     scheduler = Scheduler(
         runner.blocks,
-        max_running=2,
+        max_running=2 if reserve_full_kv else 1,
         batch_policy=policy,
         prefill_chunk_size=prefill_chunk_size,
         max_batch_tokens=max_batch_tokens,
+        reserve_full_kv=reserve_full_kv,
     )
     if arrivals is None:
         arrivals = {1:("A","B"),3:("C",)}
@@ -146,11 +148,14 @@ def main():
     mode.add_argument("--prefill-benchmark",action="store_true")
     mode.add_argument("--max-batch-tokens",type=int)
     parser.add_argument("--chunk-size",type=int)
+    parser.add_argument("--kv-on-demand", action="store_true")
     args = parser.parse_args()
     if args.chunk_size is not None and args.chunk_size <= 0:
         parser.error("--chunk-size must be positive")
     if args.max_batch_tokens is not None and args.max_batch_tokens <= 0:
         parser.error("--max-batch-tokens must be positive")
+    if args.kv_on_demand and (args.benchmark or args.prefill_benchmark):
+        parser.error("--kv-on-demand requires trace mode")
     if not (args.benchmark or args.prefill_benchmark):
         print(f"Policy: {args.policy}")
     print(f"Loading {MODEL_ID}...")
@@ -205,6 +210,7 @@ def main():
         runner, eos_ids, cases, prompts, args.policy, trace=True,
         prefill_chunk_size=args.chunk_size,
         max_batch_tokens=args.max_batch_tokens,
+        reserve_full_kv=not args.kv_on_demand,
     )
 
     print("Reference IDs:", expected)

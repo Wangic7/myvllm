@@ -7,6 +7,9 @@ def run_scheduled_step(runner, scheduler, eos_token_ids=(),trace=False, *,on_eve
     if trace:
         scheduled_tokens = sum(len(token_ids) for _, token_ids in plan.values())
         print(f"Scheduled input tokens: {scheduled_tokens}")
+        for request_id in plan:
+            block_table = scheduler.blocks.block_table(request_id)
+            print(f"KV blocks for {request_id}: {len(block_table)}")
     if not plan:
         return []
     if on_event is not None:
