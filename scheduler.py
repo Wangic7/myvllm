@@ -54,8 +54,13 @@ class Scheduler:
         request = Request(request_id,tuple(prompt_ids),max_new_tokens)
         if not request.prompt_ids or max_new_tokens <= 0:
             raise ValueError("expected a non-empty peompt and positive max_new_tokens")
-        if request.max_cache_tokens() > self.blocks.num_blocks * self.blocks.block_size:
-            raise ValueError("requset cannot fit in the KV block pool")
+        required_slots = request.max_cache_tokens()
+        pool_slots = self.blocks.num_blocks * self.blocks.block_size
+        if required_slots > pool_slots:
+            raise ValueError(
+                f"Request {request_id!r} needs {required_slots} KV token slots. "
+                f"The pool has {pool_slots}."
+            )
 
         self._waiting.append(request)
         self._live_ids.add(request_id)
